@@ -10,52 +10,83 @@
 #include <stdlib.h>
 #include <string.h>
 
-void get_files_from_dir(const char *path, struct dirent *dirEntries) {
+struct array_list {
+  char **list;
+  int length;
+};
+
+struct array_list *get_files_from_dir(const char *path) {
   struct dirent *de;
   DIR *dr = opendir(path);
   int i = 0;
-
-  dirEntries = malloc(sizeof(struct dirent) * 200);
+  int maxsize = 256 * 200; // max filename size *200
+  struct array_list *files;
+  files->length = 0;
+  files->list = malloc(maxsize);
 
   if (dr == NULL) {
     printf("Could not open current directory");
-    return;
+    return NULL;
   }
 
   while ((de = readdir(dr)) != NULL) {
+    if (de->d_type != DT_REG)
+      continue;
+    if (i * sizeof(struct dirent) > maxsize) {
+      char **extended_mem = realloc(files->list, maxsize * 2);
+      if (extended_mem == NULL) {
+        printf("Failed allocating mem");
+        return NULL;
+      }
+      files->list = extended_mem;
+      maxsize *= 2;
+    }
+    files->list[i] = de->d_name;
+    i++;
   }
+  files->length = i;
   closedir(dr);
+  return files;
 }
 
-static void *hello_init(struct fuse_conn_info *conn, struct fuse_config *cfg) {
+static void *procjsfs_init(struct fuse_conn_info *conn,
+                           struct fuse_config *cfg) {
   (void)conn;
-  cfg->kernel_cache = 0;
+  cfg->kernel_cache = 1;
 
   return NULL;
 }
 
-static int hello_getattr(const char *path, struct stat *stbuf,
-                         struct fuse_file_info *fi) {
+static int procjsfs_getattr(const char *path, struct stat *stbuf,
+                            struct fuse_file_info *fi) {
   (void)fi;
-  int res = 0;
-
+  int i;
+  int res = -ENOENT;
+  struct array_list *files = get_files_from_dir("/proc");
   memset(stbuf, 0, sizeof(struct stat));
+
   if (strcmp(path, "/") == 0) {
     stbuf->st_mode = S_IFDIR | 0755;
     stbuf->st_nlink = 2;
-  } else if (strcmp(path + 1, options.filename) == 0) {
-    stbuf->st_mode = S_IFREG | 0444;
-    stbuf->st_nlink = 1;
-    stbuf->st_size = strlen(options.contents);
-  } else
-    res = -ENOENT;
-
+    res = 0;
+  } else {
+    for (i = 0; i < files->length; i++) {
+      if (strcmp(path, files->list[i]) == 0) {
+        stbuf->st_mode = S_IFREG | 0444;
+        stbuf->st_nlink = 1;
+        stbuf->st_size = 0;
+        res = 0;
+        break;
+      }
+    }
+  }
+  free(files->list);
   return res;
 }
 
-static int hello_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
-                         off_t offset, struct fuse_file_info *fi,
-                         enum fuse_readdir_flags flags) {
+static int procjsfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
+                            off_t offset, struct fuse_file_info *fi,
+                            enum fuse_readdir_flags flags) {
   (void)offset;
   (void)fi;
   (void)flags;
@@ -70,7 +101,7 @@ static int hello_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
   return 0;
 }
 
-static int hello_open(const char *path, struct fuse_file_info *fi) {
+static int procjsfs_open(const char *path, struct fuse_file_info *fi) {
   if (strcmp(path + 1, options.filename) != 0)
     return -ENOENT;
 
@@ -80,8 +111,8 @@ static int hello_open(const char *path, struct fuse_file_info *fi) {
   return 0;
 }
 
-static int hello_read(const char *path, char *buf, size_t size, off_t offset,
-                      struct fuse_file_info *fi) {
+static int procjsfs_read(const char *path, char *buf, size_t size, off_t offset,
+                         struct fuse_file_info *fi) {
   size_t len;
   (void)fi;
   if (strcmp(path + 1, options.filename) != 0)
@@ -99,11 +130,11 @@ static int hello_read(const char *path, char *buf, size_t size, off_t offset,
 }
 
 static const struct fuse_operations hello_oper = {
-    .init = hello_init,
-    .getattr = hello_getattr,
-    .readdir = hello_readdir,
-    .open = hello_open,
-    .read = hello_read,
+    .init = procjsfs_init,
+    .getattr = procjsfs_getattr,
+    .readdir = procjsfs_readdir,
+    .open = procjsfs_open,
+    .read = procjsfs_read,
 };
 
 static void show_help(const char *progname) {
